@@ -747,8 +747,10 @@ run "neuron_instance_store_no_early_kubelet" {
     error_message = "Neuron instance_store boothook must never (re)start containerd before nodeadm-run applies localStorage."
   }
   assert {
-    condition     = length(regexall("(?m)^if ! systemctl restart kubelet", base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data))) == 1
-    error_message = "The NVIDIA nodegroup must keep its SystemdCgroup reload (pre-Neuron behaviour)."
+    # Issue #27: the NVIDIA instance_store nodegroup skips the boothook
+    # restart too (nodeadm-run restarts both after localStorage).
+    condition     = length(regexall("(?m)^\\s*(if ! )?systemctl (re)?start kubelet", base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data))) == 0
+    error_message = "NVIDIA instance_store boothook must not (re)start kubelet before nodeadm-run applies localStorage (issue #27)."
   }
 }
 

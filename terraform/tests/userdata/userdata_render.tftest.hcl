@@ -283,8 +283,10 @@ run "gpu_containerd_instance_store" {
     error_message = "instance_store must keep exactly one standalone node.eks.aws part and no manual nodeadm init."
   }
   assert {
-    condition     = output.gpu_guarded_restart_count >= 1 && output.gpu_efa_installer_invocation_count == 1
-    error_message = "instance_store must keep the guarded containerd reload and the EFA userspace install."
+    # Issue #27: no boothook containerd/kubelet (re)start on instance_store —
+    # nodeadm-run restarts both after the localStorage RAID0 bind mount.
+    condition     = output.gpu_guarded_restart_count == 0 && output.gpu_efa_installer_invocation_count == 1
+    error_message = "instance_store must NOT (re)start containerd/kubelet in the boothook (issue #27) and must keep the EFA userspace install."
   }
 }
 
