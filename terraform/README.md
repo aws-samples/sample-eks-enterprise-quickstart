@@ -615,6 +615,7 @@ via `gpu_containerd_storage`, or per entry via
 | Backing | dedicated gp3 data volume (`gpu_node_data_volume_size`) + LVM | Instance Store NVMe, RAID0 over **all** local disks |
 | Done by | this repo's boothook (mask → wait-for-exit → fail-fast rsync → sync → unmask) | the AMI's nodeadm (`spec.instance.localStorage.strategy: RAID0` → `setup-local-disks` in `nodeadm-run`) |
 | Also moved | — | `/var/lib/kubelet` (so `emptyDir`), `/var/log/pods` |
+| containerd / kubelet start | boothook restart (NVIDIA SystemdCgroup reload) | only `nodeadm-run`, **after** the RAID0 bind mount (a boothook restart would register the node early and leave DaemonSet pods on the hidden root-disk `/var/lib/kubelet` — issue #27) |
 | Data EBS volume | attached | **not** attached |
 | Survives stop/start | yes | **no** — images re-pull on the replacement/restarted node |
 | Local-LVM scratch (`gpu_enable_local_lvm`) | available | **mutually exclusive** (RAID0 takes every NVMe disk) — use `emptyDir` (already on the NVMe RAID) or `hostPath` under `/mnt/k8s-disks/0/` |
@@ -1090,6 +1091,34 @@ The script:
 3. `kubectl delete nodepool / ec2nodeclass` (in case the bedag/raw
    helm chart left orphans)
 4. `terraform destroy`
+
+**Region.** The script reaches the cluster in the stack's own region
+(`var.aws_region`), read from state: `terraform output -raw aws_region`,
+then the `--region` in the `kubeconfig_command` output (states last applied
+before the `aws_region` output existed), then `$AWS_REGION`. There is no
+hard-coded default; a `$AWS_REGION` that differs from the state's region is
+ignored with a warning.
+
+**Cluster unreachable → no destroy.** If the helm/kubectl cleanup cannot run
+(region unresolved, `aws eks update-kubeconfig` fails, or kubectl / helm
+cannot talk to the API) while state still holds `helm_release` /
+`kubernetes_*` resources, the script stops **before** `terraform destroy`
+(exit 3) and lists those addresses: letting Terraform order the teardown
+can remove the Karpenter controller before its NodePools / EC2NodeClasses
+(finalizer deadlock, Karpenter-launched instances left running). Fix the
+access (right region, run from the bastion, credentials) and re-run. Only
+if the cluster API is really gone, check for leftover Karpenter instances
+(tag `karpenter.sh/nodepool`) and re-run with `--force`.
+
+| Flag | Effect |
+|---|---|
+| `--auto-approve` | passes `-auto-approve` to `terraform destroy` |
+| `--var-file PATH` | passes `-var-file=PATH` to `terraform destroy` |
+| `--force` | run `terraform destroy` even though the cleanup was skipped with K8s resources still in state |
+
+Exit codes: `0` clean; `1` `terraform destroy` failed (or bad args); `2`
+cleanup reported errors but destroy succeeded; `3` cleanup skipped with
+K8s resources in state — nothing destroyed.
 
 **Manual fallback** if the script gets stuck:
 

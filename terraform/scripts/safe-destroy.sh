@@ -26,21 +26,52 @@
 #       lingering with stale annotations confuse re-applies)
 #   4. terraform destroy the rest
 #
-# If helm or kubectl cannot reach the cluster, the whole cleanup is skipped
-# (with the error shown): a partial cleanup that deletes controller SAs
-# while their releases still run is worse than none.
+# If helm or kubectl cannot reach the cluster (region unresolved,
+# `aws eks update-kubeconfig` fails, or the API does not answer), the whole
+# cleanup is skipped (with the error shown): a partial cleanup that deletes
+# controller SAs while their releases still run is worse than none.
+# Skipping it while state still holds helm_release / kubernetes_* resources
+# would hand the teardown order back to `terraform destroy`, which can remove
+# the Karpenter controller before its NodePools / EC2NodeClasses (finalizer
+# deadlock, orphaned GPU instances). So in that case the script STOPS before
+# `terraform destroy` (exit 3) unless --force is given.
+#
+# Region
+# ------
+# The region is the stack's own var.aws_region (required in tfvars, used by
+# the aws provider and by the helm/kubernetes exec auth in providers.tf),
+# read from state. First non-empty value wins:
+#   1. `terraform output -raw aws_region`
+#   2. the `--region` in `terraform output -raw kubeconfig_command`
+#      (states last applied before the aws_region output existed)
+#   3. $AWS_REGION
+# There is no hard-coded default and `aws configure get region` is not
+# consulted. If $AWS_REGION is set but differs from the state's region, the
+# state's region is used (with a warning). If no region can be resolved, the
+# cleanup is skipped (see above).
 #
 # Usage:
-#   ./scripts/safe-destroy.sh [--auto-approve] [--var-file PATH]
+#   ./scripts/safe-destroy.sh [--auto-approve] [--var-file PATH] [--force]
+#
+#   --auto-approve   pass -auto-approve to terraform destroy
+#   --var-file PATH  pass -var-file=PATH to terraform destroy
+#   --force          run terraform destroy even though the helm/kubectl
+#                    cleanup was skipped while state still holds
+#                    helm_release / kubernetes_* resources. Use only when the
+#                    cluster API is really gone (and Karpenter-launched
+#                    instances have been checked by hand)
 #
 # Env:
-#   AWS_PROFILE / AWS_REGION  — passed through to aws/helm/kubectl
-#   CLUSTER_NAME              — auto-detected from terraform output if unset
+#   AWS_PROFILE   — passed through to aws/helm/kubectl
+#   AWS_REGION    — fallback region only (see "Region")
+#   CLUSTER_NAME  — auto-detected from terraform output if unset
 #
 # Exit codes:
 #   0 — clean teardown
-#   1 — terraform destroy failed (manual intervention required)
+#   1 — terraform destroy failed (manual intervention required), or bad args
 #   2 — pre-destroy cleanup failed but destroy continued and succeeded
+#   3 — cleanup skipped (cluster unreachable) while state still holds
+#       helm_release / kubernetes_* resources; nothing was destroyed
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,10 +79,12 @@ TF_DIR="$(dirname "${SCRIPT_DIR}")"
 
 AUTO_APPROVE=""
 VAR_FILE=""
+FORCE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --auto-approve) AUTO_APPROVE="-auto-approve"; shift ;;
     --var-file)     VAR_FILE="-var-file=$2"; shift 2 ;;
+    --force)        FORCE=1; shift ;;
     -h|--help)
       # Print the leading comment block (minus the shebang).
       awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -67,6 +100,44 @@ CLEANUP_FAILED=0
 cleanup_error() {
   echo "    ERROR: $*" >&2
   CLEANUP_FAILED=1
+}
+
+# Set when the whole helm/kubectl cleanup did not run (cluster unreachable);
+# gates terraform destroy below.
+CLEANUP_SKIPPED=0
+skip_cleanup() {
+  cleanup_error "$*"
+  CLEANUP_SKIPPED=1
+}
+
+# k8s_state_resources: prints the managed helm_release / kubernetes_*
+# addresses in state (data sources excluded; module prefixes stripped only
+# for matching). Non-zero if state cannot be read.
+k8s_state_resources() {
+  local list
+  list="$(terraform state list)" || return 1
+  printf '%s\n' "${list}" | awk '
+    { a = $0; while (sub(/^module\.[^.]+\./, "", a) > 0) {} }
+    a ~ /^(helm_release|kubernetes_[a-z0-9_]+)\./ { print $0 }'
+}
+
+# resolve_region: sets REGION / REGION_SRC (see "Region" in the header).
+resolve_region() {
+  REGION="$(terraform output -raw aws_region 2>/dev/null || true)"
+  REGION_SRC="terraform output aws_region"
+  if [ -z "${REGION}" ]; then
+    REGION="$(terraform output -raw kubeconfig_command 2>/dev/null \
+      | sed -nE 's/.*--region[ =]([a-z0-9-]+).*/\1/p' || true)"
+    REGION_SRC="terraform output kubeconfig_command"
+  fi
+  if [ -z "${REGION}" ]; then
+    REGION="${AWS_REGION:-}"
+    REGION_SRC="AWS_REGION"
+  fi
+  if [ -n "${REGION}" ] && [ "${REGION_SRC}" != "AWS_REGION" ] \
+     && [ -n "${AWS_REGION:-}" ] && [ "${AWS_REGION}" != "${REGION}" ]; then
+    echo "WARN: AWS_REGION=${AWS_REGION} differs from the stack's region ${REGION} (${REGION_SRC}); using ${REGION}."
+  fi
 }
 
 NS="kube-system"
@@ -133,12 +204,20 @@ karpenter_crs_remaining() {
 
 # Resolve cluster name.
 CLUSTER_NAME="${CLUSTER_NAME:-$(terraform output -raw cluster_name 2>/dev/null || true)}"
+REGION=""
+REGION_SRC=""
+if [ -n "${CLUSTER_NAME}" ]; then
+  resolve_region
+fi
 if [ -z "${CLUSTER_NAME}" ]; then
   echo "WARN: cannot resolve cluster_name from terraform output; skipping helm/kubectl cleanup."
   echo "      Run 'terraform destroy' directly if the state is already broken."
+  CLEANUP_SKIPPED=1
+elif [ -z "${REGION}" ]; then
+  skip_cleanup "cannot resolve the region: no aws_region / kubeconfig_command terraform output and AWS_REGION is unset; skipping helm/kubectl cleanup."
+  echo "      Set AWS_REGION to the cluster's region (var.aws_region in your tfvars) and re-run." >&2
 else
-  REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || echo us-west-2)}"
-  echo "==> Resolving kubeconfig for ${CLUSTER_NAME} in ${REGION}..."
+  echo "==> Resolving kubeconfig for ${CLUSTER_NAME} in ${REGION} (from ${REGION_SRC})..."
   if aws eks update-kubeconfig --name "${CLUSTER_NAME}" --region "${REGION}" --alias "${CLUSTER_NAME}" >/dev/null; then
     # kubectl takes --context, helm takes --kube-context. helm rejects
     # --context ("unknown flag"), which used to be swallowed by 2>/dev/null
@@ -148,9 +227,9 @@ else
 
     echo "==> Checking helm / kubectl access..."
     if ! "${KUBECTL[@]}" get namespace "${NS}" -o name >/dev/null; then
-      cleanup_error "kubectl cannot reach the cluster (context ${CLUSTER_NAME}); skipping helm/kubectl cleanup"
+      skip_cleanup "kubectl cannot reach the cluster (context ${CLUSTER_NAME}); skipping helm/kubectl cleanup"
     elif ! helm_refresh_list; then
-      cleanup_error "helm cannot list releases in ${NS} (context ${CLUSTER_NAME}); skipping helm/kubectl cleanup"
+      skip_cleanup "helm cannot list releases in ${NS} (context ${CLUSTER_NAME}); skipping helm/kubectl cleanup"
     else
       echo "==> Karpenter: NodePools / EC2NodeClasses first, controller last..."
       # karpenter-pools (bedag/raw) renders the NodePools / EC2NodeClasses.
@@ -263,8 +342,44 @@ else
       done
     fi
   else
-    cleanup_error "aws eks update-kubeconfig failed; skipping helm/kubectl cleanup."
-    echo "      The cluster API may already be down. Continuing to terraform destroy."
+    skip_cleanup "aws eks update-kubeconfig --name ${CLUSTER_NAME} --region ${REGION} failed (region from ${REGION_SRC}); skipping helm/kubectl cleanup."
+  fi
+fi
+
+# Gate: without the cleanup above, terraform destroy decides the teardown
+# order of the helm releases / K8s objects still in state — and can remove
+# the Karpenter controller (or its SA / Pod Identity) before the NodePools /
+# EC2NodeClasses whose finalizers it must clear. Stop unless --force.
+if [ "${CLEANUP_SKIPPED}" -eq 1 ]; then
+  if k8s_left="$(k8s_state_resources)"; then
+    k8s_hdr="state still holds K8s-API resources:"
+  else
+    k8s_hdr="terraform state list failed, so it is unknown which K8s-API resources are left."
+    k8s_left="(unknown)"
+  fi
+  if [ -n "${k8s_left}" ]; then
+    echo "" >&2
+    echo "==> The helm/kubectl cleanup did not run, and ${k8s_hdr}" >&2
+    printf '%s\n' "${k8s_left}" | sed 's/^/      /' >&2
+    if [ "${FORCE}" -eq 1 ]; then
+      echo "    --force given: continuing to terraform destroy anyway." >&2
+    else
+      echo "    Not running terraform destroy (it could deadlock on Karpenter finalizers" >&2
+      echo "    and leave Karpenter-launched instances running). Fix the cluster access" >&2
+      echo "    and re-run this script, e.g.:" >&2
+      if [ -z "${CLUSTER_NAME}" ]; then
+        echo "      - cluster name: export CLUSTER_NAME=<cluster_name> (terraform output had none)" >&2
+      elif [ "${REGION_SRC}" = "AWS_REGION" ] || [ -z "${REGION}" ]; then
+        echo "      - region: export AWS_REGION=<var.aws_region from your tfvars>" >&2
+      else
+        echo "      - region ${REGION} came from state (${REGION_SRC}); check that it is the cluster's" >&2
+      fi
+      echo "      - run from a host that can reach the private API endpoint (bastion)" >&2
+      echo "      - check credentials: aws sts get-caller-identity" >&2
+      echo "    If the cluster API is really gone, check for leftover Karpenter" >&2
+      echo "    instances (tag karpenter.sh/nodepool), then re-run with --force." >&2
+      exit 3
+    fi
   fi
 fi
 

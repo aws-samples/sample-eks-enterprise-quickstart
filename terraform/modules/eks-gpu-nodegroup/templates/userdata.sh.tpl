@@ -235,7 +235,7 @@ modprobe lustre || true
 
 echo "=== boothook complete; NodeConfig is delivered as a separate node.eks.aws MIME part ==="
 
-%{ if accelerator_vendor == "nvidia" ~}
+%{ if accelerator_vendor == "nvidia" && containerd_storage != "instance_store" ~}
 # ============================================================
 # Force containerd + kubelet to reload config (SystemdCgroup=true)
 # ============================================================
@@ -279,6 +279,18 @@ if ! systemctl restart kubelet; then
   systemctl start kubelet || echo "ERROR: kubelet failed to start"
 fi
 %{ else ~}
+%{ if accelerator_vendor == "nvidia" ~}
+# NVIDIA + containerd_storage = "instance_store" (issue #27): no containerd /
+# kubelet (re)start here. nodeadm-run.service (after this boothook) applies
+# localStorage RAID0, then stops and restarts containerd + kubelet itself, so
+# the final on-disk config.toml (incl. the SystemdCgroup = true overlay below)
+# is loaded by that restart — the reload above is redundant on this path.
+# Restarting kubelet here started it on the root disk and registered the node
+# BEFORE the RAID0 bind mount of /var/lib/kubelet: DaemonSet pods started in
+# that window (nvidia-device-plugin, EFA plugin, dcgm-exporter) keep hostPaths
+# into the hidden root-disk directory and never register with the new kubelet.
+echo "NVIDIA instance_store: containerd + kubelet are (re)started by nodeadm-run.service after localStorage"
+%{ else ~}
 # Neuron: no containerd/kubelet (re)start in the boothook. The reload above
 # exists only because the NVIDIA AMI's `nvidia-ctk runtime configure` drops
 # SystemdCgroup; the Neuron AMI has no such step, so nodeadm-run.service
@@ -289,6 +301,7 @@ fi
 # bind mount then hides (seen live: neuron-device-plugin registering against a
 # stale kubelet.sock -> "context deadline exceeded", aws.amazon.com/neuron=0).
 echo "Neuron: containerd + kubelet are started by nodeadm-run.service"
+%{ endif ~}
 %{ endif ~}
 
 # ============================================================
