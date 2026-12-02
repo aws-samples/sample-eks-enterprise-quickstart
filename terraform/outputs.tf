@@ -35,3 +35,8 @@ output "kubeconfig_command" {
   value       = "aws eks update-kubeconfig --name ${module.eks_cluster.cluster_name} --region ${var.aws_region}"
   description = "Run this to populate ~/.kube/config from a host with VPC access."
 }
+
+output "aws_region" {
+  value       = var.aws_region
+  description = "Region of this stack (var.aws_region). Read by scripts/safe-destroy.sh to reach the cluster."
+}
