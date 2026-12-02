@@ -283,8 +283,10 @@ run "gpu_containerd_instance_store" {
     error_message = "instance_store must keep exactly one standalone node.eks.aws part and no manual nodeadm init."
   }
   assert {
-    condition     = output.gpu_guarded_restart_count >= 1 && output.gpu_efa_installer_invocation_count == 1
-    error_message = "instance_store must keep the guarded containerd reload and the EFA userspace install."
+    # Issue #27: no boothook containerd/kubelet (re)start on instance_store —
+    # nodeadm-run restarts both after the localStorage RAID0 bind mount.
+    condition     = output.gpu_guarded_restart_count == 0 && output.gpu_efa_installer_invocation_count == 1
+    error_message = "instance_store must NOT (re)start containerd/kubelet in the boothook (issue #27) and must keep the EFA userspace install."
   }
 }
 
@@ -415,12 +417,13 @@ run "efa_gda_enabled_instance_store" {
     enable_local_lvm   = false
   }
 
-  # No boothook LVM migration in this mode; the snippet must still precede the
-  # containerd restart (nodeadm-run, which builds the RAID0, runs after
-  # cloud-final, i.e. after a fallback reboot).
+  # No boothook LVM migration and (issue #27) no boothook containerd/kubelet
+  # restart in this mode: nodeadm-run, which builds the RAID0 and starts both
+  # daemons, runs after cloud-final, i.e. after a fallback reboot. The snippet
+  # must still precede the EFA userspace install.
   assert {
-    condition     = output.gpu_efa_gda_conf_write_count == 1 && output.gpu_boothook_offset.mask == -1 && output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.restart
-    error_message = "instance_store + enable_efa_gda must render the snippet before the containerd restart: ${jsonencode(output.gpu_boothook_offset)}"
+    condition     = output.gpu_efa_gda_conf_write_count == 1 && output.gpu_boothook_offset.mask == -1 && output.gpu_boothook_offset.restart == -1 && output.gpu_boothook_offset.efa_gda >= 0 && output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.efa_userspace
+    error_message = "instance_store + enable_efa_gda must render the snippet (no containerd restart, issue #27) before the EFA userspace install: ${jsonencode(output.gpu_boothook_offset)}"
   }
   assert {
     condition     = output.gpu_nodeconfig_local_storage_strategy == "RAID0"
