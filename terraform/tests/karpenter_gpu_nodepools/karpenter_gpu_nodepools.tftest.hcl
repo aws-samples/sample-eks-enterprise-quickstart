@@ -811,3 +811,77 @@ run "neuron_efa_userspace_disabled" {
     error_message = "gpu_install_efa_userspace = false must drop the EFA install from Neuron userData too."
   }
 }
+
+# --- EFA-GDA host prerequisites (gpu_enable_efa_gda) ---
+# Default false is covered by the golden_nvidia_* hashes (byte-identical).
+# Enabled: every NVIDIA pool's userData gets the PeerMappingOverride snippet,
+# placed after the g7 fixup and before the EFA userspace install; Neuron pools
+# never get it.
+run "efa_gda_enabled_nvidia_pools_only" {
+  command = plan
+  module {
+    source = "../../modules/eks-karpenter"
+  }
+  variables {
+    gpu_enable_efa_gda = true
+    gpu_nodepools = [
+      { name = "p6-b300-spot", instance_type = "p6-b300.48xlarge", zones = ["ap-south-2c"] },
+      { name = "trn2", instance_type = "trn2.48xlarge", capacity_types = ["on-demand"], max_nodes = 2 },
+    ]
+    gpu_ami_selector    = "al2023@v20261119"
+    neuron_ami_selector = "al2023@v20261031"
+  }
+
+  assert {
+    condition = [for r in yamldecode(helm_release.karpenter_pools.values[0]).resources :
+      strcontains(r.spec.userData, "=== EFA-GDA host prerequisites ===") && strcontains(r.spec.userData, "PeerMappingOverride=1")
+    if r.kind == "EC2NodeClass" && r.metadata.name == "gpu-p6-b300-spot"][0]
+    error_message = "gpu_enable_efa_gda must add the EFA-GDA snippet to NVIDIA GPU NodePool userData."
+  }
+  assert {
+    condition = [for r in yamldecode(helm_release.karpenter_pools.values[0]).resources :
+      length(split("=== EFA-GDA host prerequisites ===", r.spec.userData)[0]) > length(split("=== NVIDIA open-kmod fixup", r.spec.userData)[0]) &&
+      length(split("=== EFA-GDA host prerequisites ===", r.spec.userData)[0]) < length(split("EFA_PKGS_RECORD=", r.spec.userData)[0])
+    if r.kind == "EC2NodeClass" && r.metadata.name == "gpu-p6-b300-spot"][0]
+    error_message = "the EFA-GDA snippet must sit between the g7 open-kmod fixup and the EFA userspace install."
+  }
+  assert {
+    condition = [for r in yamldecode(helm_release.karpenter_pools.values[0]).resources :
+      !strcontains(r.spec.userData, "PeerMappingOverride")
+    if r.kind == "EC2NodeClass" && r.metadata.name == "gpu-trn2"][0]
+    error_message = "Neuron GPU NodePools must never get the NVIDIA PeerMappingOverride snippet."
+  }
+}
+
+# A pinned alias older than v20260827 ships efa < 3.3.0: plan WARNING only.
+run "efa_gda_old_ami_selector_warns" {
+  command = plan
+  module {
+    source = "../../modules/eks-karpenter"
+  }
+  variables {
+    gpu_enable_efa_gda = true
+    gpu_nodepools      = [{ name = "p5", instance_type = "p5.48xlarge", capacity_types = ["on-demand"] }]
+    gpu_ami_selector   = "al2023@v20260818"
+  }
+  expect_failures = [check.efa_gda_ami_release]
+}
+
+# Only Neuron pools: an old NVIDIA alias is irrelevant, nothing renders.
+run "efa_gda_neuron_only_pools_unaffected" {
+  command = plan
+  module {
+    source = "../../modules/eks-karpenter"
+  }
+  variables {
+    gpu_enable_efa_gda = true
+    gpu_nodepools      = [{ name = "trn2", instance_type = "trn2.48xlarge" }]
+    gpu_ami_selector   = "al2023@v20260818"
+  }
+  assert {
+    condition = [for r in yamldecode(helm_release.karpenter_pools.values[0]).resources :
+      !strcontains(r.spec.userData, "PeerMappingOverride")
+    if r.kind == "EC2NodeClass" && r.metadata.name == "gpu-trn2"][0]
+    error_message = "gpu_enable_efa_gda must not touch Neuron-only GPU NodePools."
+  }
+}

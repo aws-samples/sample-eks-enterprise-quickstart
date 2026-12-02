@@ -198,6 +198,12 @@ variable "install_efa_userspace" {
   default = true
 }
 
+variable "enable_efa_gda" {
+  type        = bool
+  default     = false
+  description = "Prepare NVIDIA GPU nodes for EFA-GDA (GPU-initiated RDMA over EFA: NCCL_GIN_TYPE=5, e.g. DeepEP v2): the boothook loads the nvidia driver with NVreg_RegistryDwords=\"PeerMappingOverride=1\" (at most one extra reboot on the first boot of a new instance, normally none) and logs the efa kmod (needs >= 3.3.0, i.e. AMI >= v20260827) and gdrdrv state. Neuron nodegroups ignore it. See the root variable gpu_enable_efa_gda."
+}
+
 variable "efa_installer_version" {
   type        = string
   description = "FALLBACK aws-efa-installer version for node userdata, e.g. \"1.48.0\". The EKS GPU AMI ships only kernel-side EFA (kmod + rdma-core, installed by efa_installer.sh --minimal at AMI build time); userspace (libfabric-aws + openmpi5-aws) is fetched from https://efa-installer.amazonaws.com at first boot. Userdata reads the AMI's installer version from /opt/amazon/efa_installed_packages and installs the userspace from that SAME release, so kmod/rdma-core/libfabric never drift; this value is used only when the AMI carries no such record (e.g. a custom AMI). Empty = use \"latest\" (not recommended for production)."

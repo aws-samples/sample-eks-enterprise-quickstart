@@ -747,8 +747,10 @@ run "neuron_instance_store_no_early_kubelet" {
     error_message = "Neuron instance_store boothook must never (re)start containerd before nodeadm-run applies localStorage."
   }
   assert {
-    condition     = length(regexall("(?m)^if ! systemctl restart kubelet", base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data))) == 1
-    error_message = "The NVIDIA nodegroup must keep its SystemdCgroup reload (pre-Neuron behaviour)."
+    # Issue #27: the NVIDIA instance_store nodegroup skips the boothook
+    # restart too (nodeadm-run restarts both after localStorage).
+    condition     = length(regexall("(?m)^\\s*(if ! )?systemctl (re)?start kubelet", base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data))) == 0
+    error_message = "NVIDIA instance_store boothook must not (re)start kubelet before nodeadm-run applies localStorage (issue #27)."
   }
 }
 
@@ -792,5 +794,32 @@ run "same_custom_ami_neuron_only_ok" {
   assert {
     condition     = aws_launch_template.gpu["trn2-48xlarge-od"].image_id == "ami-0dddddddddddddddd"
     error_message = "Neuron-only config must accept neuron_custom_ami_id even if it equals gpu_custom_ami_id."
+  }
+}
+
+# EFA-GDA (enable_efa_gda) is NVIDIA-only: in a mixed config the NVIDIA LT
+# gets the PeerMappingOverride snippet, the Neuron LT stays byte-identical.
+run "mixed_efa_gda_nvidia_only" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_efa_gda = true
+    gpu_nodegroups = [
+      { gpu_type = "p5.48xlarge", purchase_option = "od" },
+      { gpu_type = "trn2.48xlarge", purchase_option = "od" },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "PeerMappingOverride=1")
+    error_message = "enable_efa_gda must render the PeerMappingOverride snippet on the NVIDIA nodegroup."
+  }
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.gpu["trn2-48xlarge-od"].user_data), "PeerMappingOverride")
+    error_message = "enable_efa_gda must never render the NVIDIA PeerMappingOverride snippet on a Neuron nodegroup."
   }
 }

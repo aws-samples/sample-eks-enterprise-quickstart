@@ -317,6 +317,21 @@ check "cb_nodegroups_without_placement_group" {
   }
 }
 
+# EFA-GDA needs the efa kmod >= 3.3.0, which the EKS AL2023 NVIDIA AMI ships
+# from v20260827. Warn-only: a pinned older release plans and applies as
+# before, the nodes just cannot use NCCL_GIN_TYPE=5 (the boothook also logs a
+# WARN on the node). Not checked for gpu_custom_ami_id (unknown contents) or
+# the SSM "recommended" default.
+check "efa_gda_ami_release" {
+  assert {
+    condition = (
+      !var.enable_efa_gda || !local.has_nvidia || var.gpu_custom_ami_id != "" || var.gpu_ami_release_version == "" ||
+      try(tonumber(trimprefix(var.gpu_ami_release_version, "v")) >= 20260827, true)
+    )
+    error_message = "enable_efa_gda (gpu_enable_efa_gda) is set but gpu_ami_release_version = \"${var.gpu_ami_release_version}\" ships an efa kmod < 3.3.0, so EFA-GDA (NCCL_GIN_TYPE=5) will not work on these nodes. Use an EKS AL2023 NVIDIA AMI release >= v20260827."
+  }
+}
+
 # ===================================================================
 # Per-NG userdata
 #
@@ -397,6 +412,11 @@ locals {
       extra_node_labels              = local.ng_extra_node_labels[k]
       node_taints                    = local.ng_node_taints[k]
       containerd_storage             = local.ng_containerd_storage[k]
+      # EFA-GDA host prerequisites (PeerMappingOverride=1): NVIDIA only, opt-in.
+      # Rendered right after the g7 fixup, i.e. before any containerd/LVM work,
+      # so its (rare) one-time first-boot reboot happens before the rest of bringup.
+      # Empty when disabled -> the user-data is byte-identical to before.
+      efa_gda_host_prereqs_snippet = var.enable_efa_gda && local.ng_vendor[k] == "nvidia" ? module.catalog.efa_gda_host_prereqs_snippet : ""
     })
   }
 }

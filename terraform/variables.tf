@@ -524,6 +524,25 @@ variable "gpu_efa_installer_version" {
   }
 }
 
+variable "gpu_enable_efa_gda" {
+  type        = bool
+  default     = false
+  description = <<EOT
+Prepare NVIDIA GPU nodes (nodegroups AND Karpenter GPU NodePools) for EFA-GDA:
+GPU-initiated RDMA over EFA, i.e. NCCL_GIN_TYPE=5 for the NCCL device API
+(GIN), used e.g. by DeepEP v2. The node boothook loads the nvidia driver with
+NVreg_RegistryDwords="PeerMappingOverride=1" (merged into any existing value).
+The option is written before the AMI's nvidia-setup.service loads the driver,
+so normally no reboot is needed; if the driver was already loaded, the node
+reboots ONCE on its first boot (before it joins the cluster; later reboots and
+stop/start never reboot again). It also
+logs the efa kmod (EFA-GDA needs >= 3.3.0, i.e. EKS AL2023 NVIDIA AMI >=
+v20260827) and gdrdrv state. Leave false unless a workload uses
+NCCL_GIN_TYPE=5: plain NCCL / NVSHMEM / NCCL_GIN_TYPE=2 do not need it.
+Neuron nodes ignore it.
+EOT
+}
+
 variable "gpu_enable_local_lvm" {
   type        = bool
   description = "Stripe Instance Store NVMe disks into a local LVM volume mounted at gpu_local_lvm_mount."

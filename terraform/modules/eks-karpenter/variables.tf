@@ -121,3 +121,9 @@ variable "gpu_efa_installer_version" {
   default     = "1.48.0"
   description = "Fallback aws-efa-installer version when the AMI carries no installer record (same semantics as the GPU nodegroups)."
 }
+
+variable "gpu_enable_efa_gda" {
+  type        = bool
+  default     = false
+  description = "Prepare NVIDIA GPU NodePool nodes for EFA-GDA (NCCL_GIN_TYPE=5, e.g. DeepEP v2): PeerMappingOverride=1 for the nvidia driver (at most one extra reboot on a new node's first boot, before it registers; normally none) plus an efa kmod / gdrdrv report. Neuron pools ignore it. Same semantics as the GPU nodegroups (root variable gpu_enable_efa_gda)."
+}
