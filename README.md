@@ -262,6 +262,8 @@ cd terraform
 # 如需也销毁 VPC：terraform -chdir=bootstrap-vpc destroy
 ```
 
+脚本从 state 读集群所在 region（`terraform output aws_region`，取不到再回退到 `AWS_REGION`，没有写死的默认值）。连不上集群（region 不对、`update-kubeconfig` 失败、不在 VPC 内）而 state 里还有 `helm_release` / `kubernetes_*` 资源时，脚本**不执行** `terraform destroy`（退出码 3）；确认集群 API 已经不在、也查过 Karpenter 起的实例后，才加 `--force` 继续。
+
 详见 [terraform/README.md - Tearing down](terraform/README.md#tearing-down--use-scriptssafe-destroysh)。
 
 **Legacy 集群**：
