@@ -1013,23 +1013,48 @@ cd terraform
 ./scripts/safe-destroy.sh --var-file terraform.tfvars.test --auto-approve
 ```
 
-The script:
+The script (the order matters — follow it if you clean up by hand):
 
-1. `helm uninstall` every managed release in reverse install order
-   (karpenter-pools → karpenter → nvidia-device-plugin → dcgm-exporter →
-   node-problem-detector → neuron-monitor-servicemonitor → neuron-helm-chart →
-   aws-load-balancer-controller → cluster-autoscaler → aws-fsx-csi-driver),
-   plus gpu-operator from ns/gpu-operator, the gpu-health-check DaemonSet,
-   the Neuron EFA DaemonSet (aws-efa-k8s-device-plugin-neuron) and the
-   neuron-monitor DaemonSet / Service / ClusterRole(Binding) / ServiceAccount
-   (all `--ignore-not-found`, so they are no-ops when the toggles were off)
-2. `kubectl delete serviceaccount` the SAs Terraform created
+1. `helm uninstall karpenter-pools` (the bedag/raw release that renders
+   the NodePools / EC2NodeClasses)
+2. `kubectl delete` any remaining NodePools / EC2NodeClasses
+   (kubectl-applied, or left by a failed uninstall) and confirm that no
+   NodePool / NodeClaim / EC2NodeClass is left. Deleting a NodePool
+   deletes its NodeClaims (= instances); an EC2NodeClass waits on the
+   `karpenter.k8s.aws/termination` finalizer until its NodeClaims are
+   gone. Only the running Karpenter controller — with `sa/karpenter` and
+   its Pod Identity credentials — can clear those finalizers, so it must
+   outlive every Karpenter CR. If `karpenter-pools` failed to uninstall
+   but its CRs are now gone, the uninstall is retried once.
+3. `helm uninstall karpenter` — only once step 2 is clean. If any
+   Karpenter CR is still present (or could not be listed), or
+   `karpenter-pools` is still installed, the script **keeps the
+   `karpenter` release and `sa/karpenter`**, reports an error, and moves
+   on; fix the stuck CRs, then re-run the script.
+4. `helm uninstall` every other managed release in reverse install order
+   (nvidia-device-plugin → dcgm-exporter → node-problem-detector →
+   neuron-monitor-servicemonitor → neuron-helm-chart →
+   aws-load-balancer-controller → cluster-autoscaler → aws-fsx-csi-driver)
+5. Remove gpu-operator (helm release + ns/gpu-operator), the
+   gpu-health-check DaemonSet / RBAC / SA, the Neuron EFA DaemonSet
+   (aws-efa-k8s-device-plugin-neuron) and the neuron-monitor DaemonSet /
+   Service / ClusterRole(Binding) / ServiceAccount (all
+   `--ignore-not-found`, so they are no-ops when the toggles were off)
+6. `kubectl delete serviceaccount` the SAs Terraform created
    (karpenter / cluster-autoscaler / aws-load-balancer-controller /
-   fsx-csi-controller-sa) — Pod Identity associations vanish with TF,
-   but lingering SAs with stale annotations confuse re-applies
-3. `kubectl delete nodepool / ec2nodeclass` (in case the bedag/raw
-   helm chart left orphans)
-4. `terraform destroy`
+   fsx-csi-controller-sa), each **only after its owning release is
+   confirmed gone** — a controller that loses its SA loses its AWS
+   credentials and can no longer clear the finalizers it owns. Pod
+   Identity associations vanish with TF, but lingering SAs with stale
+   annotations confuse re-applies
+7. `terraform destroy`
+
+If the cluster name cannot be resolved, or `aws eks update-kubeconfig` /
+`helm` / `kubectl` cannot reach the cluster, steps 1–6 are skipped
+entirely and the script goes straight to `terraform destroy` — a partial
+cleanup that deletes controller SAs while their releases still run is
+worse than none. Any cleanup error (the `ERROR:` lines) makes the script
+exit 2 even when the destroy itself succeeds.
 
 **Manual fallback** if the script gets stuck:
 
