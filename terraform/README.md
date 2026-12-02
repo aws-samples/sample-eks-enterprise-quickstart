@@ -1051,10 +1051,13 @@ The script (the order matters — follow it if you clean up by hand):
 
 If the cluster name cannot be resolved, or `aws eks update-kubeconfig` /
 `helm` / `kubectl` cannot reach the cluster, steps 1–6 are skipped
-entirely and the script goes straight to `terraform destroy` — a partial
-cleanup that deletes controller SAs while their releases still run is
-worse than none. Any cleanup error (the `ERROR:` lines) makes the script
-exit 2 even when the destroy itself succeeds.
+entirely — a partial cleanup that deletes controller SAs while their
+releases still run is worse than none. If state still holds
+`helm_release` / `kubernetes_*` resources, the script then stops
+**before** `terraform destroy` (exit 3, see "Cluster unreachable → no
+destroy" below; `--force` overrides); otherwise it continues to step 7.
+Any cleanup error (the `ERROR:` lines) makes the script exit 2 even when
+the destroy itself succeeds.
 
 **Manual fallback** if the script gets stuck:
 
