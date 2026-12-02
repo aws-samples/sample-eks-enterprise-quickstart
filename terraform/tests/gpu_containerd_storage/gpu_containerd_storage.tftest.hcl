@@ -367,3 +367,44 @@ run "nvidia_custom_ami" {
     error_message = "NVIDIA-only config must not read the Neuron AMI SSM parameter (has_neuron gate regressed)."
   }
 }
+
+# Issue #27 (found live on trn2, reproduced on NVIDIA): with
+# containerd_storage = "instance_store" the boothook's containerd + kubelet
+# restart started kubelet on the root disk before nodeadm-run's localStorage
+# RAID0 bind mount of /var/lib/kubelet; DaemonSet pods started in that window
+# (nvidia-device-plugin, EFA plugin, dcgm-exporter) kept hostPaths into the
+# hidden root-disk directory and never registered. instance_store NGs now
+# leave both daemons to nodeadm-run; ebs NGs keep the SystemdCgroup reload
+# (their golden hashes above are unchanged).
+run "nvidia_instance_store_no_early_kubelet" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_local_lvm = false
+    gpu_nodegroups = [
+      { gpu_type = "p5.48xlarge", purchase_option = "od", containerd_storage = "instance_store" },
+      { gpu_type = "p5.48xlarge", purchase_option = "spot", containerd_storage = "ebs" },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "strategy: RAID0")
+    error_message = "instance_store NodeConfig must request localStorage RAID0."
+  }
+  assert {
+    condition     = length(regexall("(?m)^\\s*(if ! )?systemctl (re)?start (kubelet|containerd)", base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data))) == 0
+    error_message = "NVIDIA instance_store boothook must not (re)start containerd/kubelet before nodeadm-run applies localStorage (issue #27)."
+  }
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "SystemdCgroup = true")
+    error_message = "NVIDIA instance_store must keep the NodeConfig SystemdCgroup overlay (loaded by nodeadm-run's restart)."
+  }
+  assert {
+    condition     = length(regexall("(?m)^if ! systemctl restart kubelet", base64decode(aws_launch_template.gpu["p5-48xlarge-spot"].user_data))) == 1 && length(regexall("(?m)^if ! systemctl restart containerd", base64decode(aws_launch_template.gpu["p5-48xlarge-spot"].user_data))) == 1
+    error_message = "NVIDIA ebs nodegroup must keep the guarded SystemdCgroup reload (unchanged behaviour)."
+  }
+}

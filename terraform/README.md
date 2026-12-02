@@ -615,6 +615,7 @@ via `gpu_containerd_storage`, or per entry via
 | Backing | dedicated gp3 data volume (`gpu_node_data_volume_size`) + LVM | Instance Store NVMe, RAID0 over **all** local disks |
 | Done by | this repo's boothook (mask → wait-for-exit → fail-fast rsync → sync → unmask) | the AMI's nodeadm (`spec.instance.localStorage.strategy: RAID0` → `setup-local-disks` in `nodeadm-run`) |
 | Also moved | — | `/var/lib/kubelet` (so `emptyDir`), `/var/log/pods` |
+| containerd / kubelet start | boothook restart (NVIDIA SystemdCgroup reload) | only `nodeadm-run`, **after** the RAID0 bind mount (a boothook restart would register the node early and leave DaemonSet pods on the hidden root-disk `/var/lib/kubelet` — issue #27) |
 | Data EBS volume | attached | **not** attached |
 | Survives stop/start | yes | **no** — images re-pull on the replacement/restarted node |
 | Local-LVM scratch (`gpu_enable_local_lvm`) | available | **mutually exclusive** (RAID0 takes every NVMe disk) — use `emptyDir` (already on the NVMe RAID) or `hostPath` under `/mnt/k8s-disks/0/` |
