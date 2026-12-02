@@ -59,6 +59,7 @@ old `scripts/legacy/` bash pipeline.
 | `GPU_TARGET_AZ` | per-entry `subnet_ids` (single subnet) |
 | `GPU_NG_SUFFIX` | per-entry `suffix` |
 | `GPU_INSTALL_EFA_USERSPACE` | `gpu_install_efa_userspace` |
+| `GPU_ENABLE_EFA_GDA` | `gpu_enable_efa_gda` |
 | `GPU_ENABLE_LOCAL_LVM` etc. | `gpu_enable_local_lvm` / `gpu_local_lvm_*` |
 | `NVIDIA_DEVICE_PLUGIN_VERSION/REPO` | `nvidia_device_plugin_version/repo` |
 | `EFA_DEVICE_PLUGIN_VERSION/IMAGE` | `efa_device_plugin_version/image` |

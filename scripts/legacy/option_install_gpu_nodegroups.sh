@@ -138,6 +138,32 @@ GPU_INSTALL_EFA_USERSPACE="${GPU_INSTALL_EFA_USERSPACE:-true}"
 # production.
 GPU_EFA_INSTALLER_VERSION="${GPU_EFA_INSTALLER_VERSION:-1.48.0}"
 
+# EFA-GDA host prerequisites (GPU-initiated RDMA over EFA: NCCL_GIN_TYPE=5,
+# e.g. DeepEP v2). When true, node userdata loads the nvidia driver with
+# NVreg_RegistryDwords="PeerMappingOverride=1" (at most one extra reboot on the
+# first boot of a new instance, normally none; later reboots / stop-start never)
+# and logs the efa kmod (needs >= 3.3.0, EKS AL2023 NVIDIA AMI >= v20260827)
+# and gdrdrv state. Plain NCCL / NVSHMEM / NCCL_GIN_TYPE=2 do not need it.
+# The snippet is the SAME file the Terraform modules render
+# (gpu_enable_efa_gda), so both paths stay identical.
+GPU_ENABLE_EFA_GDA="${GPU_ENABLE_EFA_GDA:-false}"
+case "${GPU_ENABLE_EFA_GDA}" in
+    true|false) ;;
+    *) echo "ERROR: GPU_ENABLE_EFA_GDA must be true or false (got '${GPU_ENABLE_EFA_GDA}')" >&2; exit 1 ;;
+esac
+EFA_GDA_HOST_PREREQS_SNIPPET=""
+if [ "${GPU_ENABLE_EFA_GDA}" = "true" ]; then
+    _efa_gda_snippet_file="${SCRIPT_DIR}/../../terraform/modules/gpu-instance-catalog/templates/efa-gda-host-prereqs.sh"
+    if [ ! -r "${_efa_gda_snippet_file}" ]; then
+        echo "ERROR: GPU_ENABLE_EFA_GDA=true but ${_efa_gda_snippet_file} is missing" >&2
+        exit 1
+    fi
+    # Spliced into the unquoted user-data heredoc below, like
+    # EBS_DATA_DISK_DETECT_SNIPPET (expanded once; the $ inside it stay literal).
+    EFA_GDA_HOST_PREREQS_SNIPPET=$(cat "${_efa_gda_snippet_file}")
+    unset _efa_gda_snippet_file
+fi
+
 # ------------------------------------------------------------
 # Nodegroup suffix + AZ narrowing (for multi-run coexistence)
 # ------------------------------------------------------------
@@ -798,6 +824,7 @@ create_gpu_launch_template() {
     echo "  Embed InstanceType in LT: ${embed_instance_type}"
     echo "  EFA-only Cards: ${efa_only_count}"
     echo "  Primary NIC EFA: ${primary_efa}"
+    echo "  EFA-GDA host prereqs (PeerMappingOverride): ${GPU_ENABLE_EFA_GDA}"
     if [[ -n "${EC2_KEY_NAME:-}" ]]; then
         echo "  EC2 Key Pair: ${EC2_KEY_NAME}"
     fi
@@ -817,6 +844,8 @@ set -ex
 
 exec > >(tee /var/log/gpu-node-bootstrap.log)
 exec 2>&1
+
+${EFA_GDA_HOST_PREREQS_SNIPPET}
 
 echo "=== Starting GPU Node LVM Setup ==="
 
