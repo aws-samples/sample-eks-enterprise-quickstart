@@ -35,6 +35,13 @@ variable "accelerator_vendor" {
   default = "nvidia"
 }
 
+# gpu_enable_efa_gda — mirrors eks-gpu-nodegroup: the EFA-GDA host
+# prerequisites snippet renders for NVIDIA nodegroups only.
+variable "enable_efa_gda" {
+  type    = bool
+  default = false
+}
+
 # Shared GPU bootstrap fragments (same module the GPU nodegroup + Karpenter
 # GPU NodePools use).
 module "catalog" {
@@ -78,7 +85,8 @@ locals {
     node_taints = var.node_management == "self_managed" ? (
       var.accelerator_vendor == "neuron" ? "aws.amazon.com/neuron=true:NoSchedule" : "nvidia.com/gpu=true:NoSchedule"
     ) : ""
-    containerd_storage = var.containerd_storage
+    containerd_storage           = var.containerd_storage
+    efa_gda_host_prereqs_snippet = var.enable_efa_gda && var.accelerator_vendor == "nvidia" ? module.catalog.efa_gda_host_prereqs_snippet : ""
   })
 
   # The body of the cloud-boothook part only — i.e. everything BEFORE the
@@ -301,4 +309,33 @@ output "gpu_has_nvidia_runtime_overlay" {
 }
 output "gpu_has_kmod_fixup" {
   value = strcontains(local.gpu_boothook, "10de:2c3a")
+}
+
+# EFA-GDA host prerequisites (gpu_enable_efa_gda). Real lines only (comments
+# excluded) so the snippet's own explanation does not count.
+output "gpu_efa_gda_conf_write_count" {
+  value = length(regexall("(?m)^[[:space:]]*printf [^\n]*NVreg_RegistryDwords[^\n]*> \"\\$efa_gda_conf\"$", local.gpu_boothook))
+}
+output "gpu_efa_gda_reboot_count" {
+  value = length(regexall("(?m)^[[:space:]]*systemctl --no-block reboot$", local.gpu_boothook))
+}
+output "gpu_efa_gda_mentioned" {
+  value = strcontains(local.gpu_userdata, "PeerMappingOverride")
+}
+# Byte offsets (length of the text before the first occurrence; -1 = absent)
+# used to assert ordering inside the boothook.
+locals {
+  gpu_boothook_offset = {
+    for k, needle in {
+      efa_gda       = "=== EFA-GDA host prerequisites ==="
+      kmod_fixup    = "=== NVIDIA open-kmod fixup"
+      mask          = "systemctl mask containerd"
+      restart       = "if ! systemctl restart containerd"
+      efa_userspace = "EFA_PKGS_RECORD=/opt/amazon/efa_installed_packages"
+    } : k => strcontains(local.gpu_boothook, needle) ? length(split(needle, local.gpu_boothook)[0]) : -1
+  }
+}
+output "gpu_boothook_offset" { value = local.gpu_boothook_offset }
+output "efa_gda_snippet_non_ascii_count" {
+  value = length(regexall("[^\\x{09}\\x{0A}\\x{20}-\\x{7E}]", module.catalog.efa_gda_host_prereqs_snippet))
 }

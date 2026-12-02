@@ -350,3 +350,94 @@ run "nvidia_render_keeps_overlay" {
     error_message = "NVIDIA boothook must keep the g7 open-kmod fixup."
   }
 }
+
+# --- EFA-GDA host prerequisites (gpu_enable_efa_gda) ---
+# Off by default: nothing about PeerMappingOverride may render (the NVIDIA
+# golden hashes in tests/gpu_containerd_storage pin the bytes as well).
+run "efa_gda_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = !output.gpu_efa_gda_mentioned && output.gpu_efa_gda_reboot_count == 0
+    error_message = "gpu_enable_efa_gda defaults to false and must not render the EFA-GDA snippet (PeerMappingOverride / fallback reboot)."
+  }
+}
+
+run "efa_gda_enabled" {
+  command = plan
+
+  variables {
+    enable_efa_gda = true
+  }
+
+  assert {
+    condition     = output.gpu_efa_gda_conf_write_count == 1 && output.gpu_efa_gda_reboot_count == 1
+    error_message = "enable_efa_gda must render exactly one modprobe.d write of NVreg_RegistryDwords and exactly one (guarded) reboot."
+  }
+  assert {
+    condition     = strcontains(output.gpu_boothook, "efa_gda_dwords=\"$${efa_gda_dwords:+$efa_gda_dwords;}PeerMappingOverride=1\"")
+    error_message = "PeerMappingOverride=1 must be appended to any existing NVreg_RegistryDwords, not overwrite it."
+  }
+  assert {
+    condition     = strcontains(output.gpu_boothook, "elif [ -e \"$efa_gda_marker\" ]; then")
+    error_message = "the fallback reboot must be guarded by a marker on the root volume (never reboot twice)."
+  }
+  # Ordering: after the g7 fixup (also a one-shot reboot), before any
+  # containerd / LVM work and before the EFA userspace install, so the reboot
+  # does not interrupt or repeat the rest of bringup.
+  assert {
+    condition = (
+      output.gpu_boothook_offset.efa_gda > output.gpu_boothook_offset.kmod_fixup &&
+      output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.mask &&
+      output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.restart &&
+      output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.efa_userspace
+    )
+    error_message = "the EFA-GDA snippet must sit after the g7 open-kmod fixup and before containerd masking/restart and the EFA userspace install: ${jsonencode(output.gpu_boothook_offset)}"
+  }
+  # The boothook MIME part is declared charset="us-ascii".
+  assert {
+    condition     = output.efa_gda_snippet_non_ascii_count == 0
+    error_message = "the EFA-GDA snippet must be ASCII-only (the boothook part is declared charset=\"us-ascii\")."
+  }
+  # Bootstrap contract unchanged.
+  assert {
+    condition     = output.gpu_nodeconfig_part_count == 1 && output.gpu_manual_nodeadm_init_count == 0 && output.gpu_guarded_restart_count >= 1
+    error_message = "enabling EFA-GDA must not change the rest of the gpu user-data contract."
+  }
+}
+
+run "efa_gda_enabled_instance_store" {
+  command = plan
+
+  variables {
+    enable_efa_gda     = true
+    containerd_storage = "instance_store"
+    enable_local_lvm   = false
+  }
+
+  # No boothook LVM migration in this mode; the snippet must still precede the
+  # containerd restart (nodeadm-run, which builds the RAID0, runs after
+  # cloud-final, i.e. after a fallback reboot).
+  assert {
+    condition     = output.gpu_efa_gda_conf_write_count == 1 && output.gpu_boothook_offset.mask == -1 && output.gpu_boothook_offset.efa_gda < output.gpu_boothook_offset.restart
+    error_message = "instance_store + enable_efa_gda must render the snippet before the containerd restart: ${jsonencode(output.gpu_boothook_offset)}"
+  }
+  assert {
+    condition     = output.gpu_nodeconfig_local_storage_strategy == "RAID0"
+    error_message = "instance_store must keep NodeConfig localStorage RAID0 with EFA-GDA enabled."
+  }
+}
+
+run "efa_gda_ignored_on_neuron" {
+  command = plan
+
+  variables {
+    enable_efa_gda     = true
+    accelerator_vendor = "neuron"
+  }
+
+  assert {
+    condition     = !output.gpu_efa_gda_mentioned && output.gpu_efa_gda_reboot_count == 0
+    error_message = "Neuron nodegroups must never render the NVIDIA PeerMappingOverride snippet."
+  }
+}

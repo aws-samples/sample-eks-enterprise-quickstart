@@ -174,6 +174,7 @@ module "eks_karpenter" {
   neuron_ami_selector       = local.karpenter_neuron_ami_selector
   gpu_install_efa_userspace = var.gpu_install_efa_userspace
   gpu_efa_installer_version = var.gpu_efa_installer_version
+  gpu_enable_efa_gda        = var.gpu_enable_efa_gda
 
   depends_on = [module.eks_addons]
 }
@@ -230,6 +231,7 @@ module "eks_gpu_nodegroup" {
   data_volume_size      = var.gpu_node_data_volume_size
   install_efa_userspace = var.gpu_install_efa_userspace
   efa_installer_version = var.gpu_efa_installer_version
+  enable_efa_gda        = var.gpu_enable_efa_gda
   enable_local_lvm      = var.gpu_enable_local_lvm
   containerd_storage    = var.gpu_containerd_storage
   local_lvm_mount       = var.gpu_local_lvm_mount

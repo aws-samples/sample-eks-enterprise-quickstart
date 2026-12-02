@@ -794,3 +794,30 @@ run "same_custom_ami_neuron_only_ok" {
     error_message = "Neuron-only config must accept neuron_custom_ami_id even if it equals gpu_custom_ami_id."
   }
 }
+
+# EFA-GDA (enable_efa_gda) is NVIDIA-only: in a mixed config the NVIDIA LT
+# gets the PeerMappingOverride snippet, the Neuron LT stays byte-identical.
+run "mixed_efa_gda_nvidia_only" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_efa_gda = true
+    gpu_nodegroups = [
+      { gpu_type = "p5.48xlarge", purchase_option = "od" },
+      { gpu_type = "trn2.48xlarge", purchase_option = "od" },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "PeerMappingOverride=1")
+    error_message = "enable_efa_gda must render the PeerMappingOverride snippet on the NVIDIA nodegroup."
+  }
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.gpu["trn2-48xlarge-od"].user_data), "PeerMappingOverride")
+    error_message = "enable_efa_gda must never render the NVIDIA PeerMappingOverride snippet on a Neuron nodegroup."
+  }
+}

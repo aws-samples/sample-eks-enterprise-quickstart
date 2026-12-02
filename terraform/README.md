@@ -633,6 +633,66 @@ block devices), so nodes roll on the next apply. Not supported by the
 legacy bash flow (Terraform only). System and Karpenter nodes always use
 the EBS path.
 
+### EFA-GDA host prerequisites (`gpu_enable_efa_gda`)
+
+EFA-GDA is GPU-initiated RDMA over EFA: the GPU itself rings the EFA
+doorbells instead of a CPU proxy thread. NCCL exposes it as
+`NCCL_GIN_TYPE=5` for the NCCL device API (GIN); DeepEP v2 is the typical
+consumer (low-latency MoE dispatch/combine). Besides the workload image, it
+needs three things **on the host**, and the stock EKS NVIDIA AMI only ships
+two of them:
+
+| Host prerequisite | Provided by | Checked |
+|---|---|---|
+| efa kmod >= 3.3.0 | EKS AL2023 NVIDIA AMI **>= v20260827** | plan-time warning (`check.efa_gda_ami_release`) for a pinned older `gpu_ami_release_version` / `karpenter_gpu_ami_selector`; boothook `WARN` on the node |
+| gdrdrv (GDRCopy) | the AMI (`nvidia-setup.service` loads it) | boothook `WARN` if not loaded |
+| nvidia driver loaded with `NVreg_RegistryDwords="PeerMappingOverride=1"` | **nothing** — without it the driver refuses to map EFA MMIO into the GPU address space | set by this option |
+
+`gpu_enable_efa_gda = true` adds a boothook fragment to every NVIDIA GPU
+nodegroup and Karpenter GPU NodePool (Neuron nodes ignore it; the legacy
+script takes `GPU_ENABLE_EFA_GDA=true`, rendering the same file):
+
+1. writes `/etc/modprobe.d/zz-efa-gda-peermapping.conf`; a
+   `NVreg_RegistryDwords` set by any other modprobe.d file is kept and
+   `PeerMappingOverride=1` appended to it;
+2. waits for the AMI's `nvidia-setup.service`, which modprobes the driver in
+   parallel with cloud-init. On a new instance's first boot it is normally
+   still preparing the driver when the boothook runs, so the option is picked
+   up by that modprobe and **no reboot is needed**;
+3. only if the driver was already loaded without the option, **reboots once**
+   (marker `/var/lib/efa-gda-peermapping-rebooted` on the root volume), before
+   `nodeadm-run` (`After=cloud-final`) sets up local storage or joins the
+   cluster. Later reboots and stop/start find the option active and do
+   nothing. The initramfs is only rebuilt if it carries `nvidia.ko` (the EKS
+   AMI loads the driver from the root filesystem, so normally it is not);
+4. logs the efa kmod / gdrdrv / `RegistryDwords` state.
+
+```hcl
+gpu_ami_release_version = "v20261119"   # >= v20260827 (efa 3.3.x)
+gpu_enable_efa_gda      = true
+```
+
+On a node:
+
+```bash
+grep RegistryDwords /proc/driver/nvidia/params      # RegistryDwords: "PeerMappingOverride=1"
+grep -A12 'EFA-GDA host prerequisites' /var/log/gpu-node-bootstrap.log
+```
+
+Leave it `false` (default; user-data stays byte-identical) unless a
+workload uses `NCCL_GIN_TYPE=5`: plain NCCL, NVSHMEM-based DeepEP v1 and
+`NCCL_GIN_TYPE=2` (CPU-proxy GIN) do not need it. Enabling it on an existing
+nodegroup changes the Launch Template user-data, so nodes roll on the next
+apply. Notes:
+
+- Cost: normally none on the EKS AMI. When the fallback reboot does trigger
+  it adds ~1-2 min to that instance's bringup; a custom AMI that already
+  carries the modprobe option never needs it.
+- g7 nodes can reboot twice on first boot (the g7 open-kmod fixup reboots
+  first, then this fragment).
+- The workload image must bring the rest (as of NCCL 2.31): NCCL >= 2.31.2,
+  aws-ofi-nccl >= 1.21, libfabric >= 2.6.
+
 ## GPU K8s stack (`eks-gpu-stack`)
 
 The K8s-side components live in a separate module so the stack can be

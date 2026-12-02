@@ -11,9 +11,11 @@
 #     neuron_types_without_x86_64: per-vendor AMI-architecture reduction over
 #     caller-supplied EC2 supported_architectures (a pure function of its
 #     inputs, so it is unit-testable with literal maps)
-#   - nvidia_open_kmod_fixup_snippet / efa_userspace_snippet: node bootstrap
-#     shell fragments (g7 open-kmod fixup; EFA userspace from the AMI's own
-#     installer release, GPG-verified without gpg-agent)
+#   - nvidia_open_kmod_fixup_snippet / efa_userspace_snippet /
+#     efa_gda_host_prereqs_snippet: node bootstrap shell fragments (g7
+#     open-kmod fixup; EFA userspace from the AMI's own installer release,
+#     GPG-verified without gpg-agent; EFA-GDA host prerequisites:
+#     PeerMappingOverride=1 + efa kmod / gdrdrv report)
 # Pure locals — no providers, no resources.
 # =====================================================================
 
@@ -234,4 +236,9 @@ output "nvidia_open_kmod_fixup_snippet" {
 output "efa_userspace_snippet" {
   description = "Boothook fragment: install the EFA userspace from the AMI's own aws-efa-installer release (fallback efa_installer_version), GPG-verified; never aborts bringup."
   value       = templatefile("${path.module}/templates/efa-userspace.sh.tpl", { efa_installer_version = var.efa_installer_version })
+}
+
+output "efa_gda_host_prereqs_snippet" {
+  description = "Boothook fragment (NVIDIA only, opt-in via gpu_enable_efa_gda): load the nvidia driver with NVreg_RegistryDwords=\"PeerMappingOverride=1\" (merged into any existing value) for EFA-GDA / NCCL_GIN_TYPE=5, waiting for the AMI's nvidia-setup.service and rebooting at most once (normally not at all) on the first boot of a new instance; then log the efa kmod (>= 3.3.0) and gdrdrv state. Never aborts bringup."
+  value       = file("${path.module}/templates/efa-gda-host-prereqs.sh")
 }

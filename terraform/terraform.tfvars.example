@@ -264,6 +264,13 @@ gpu_nodegroups = [
 # al2023@<gpu_ami_release_version> > al2023@latest. NVIDIA ami- ids are never inherited.
 # karpenter_neuron_ami_selector = ""
 
+# EFA-GDA (GPU-initiated RDMA over EFA: NCCL_GIN_TYPE=5, e.g. DeepEP v2) on
+# NVIDIA nodegroups + Karpenter GPU NodePools: loads the nvidia driver with
+# PeerMappingOverride=1 (at most one extra reboot on a new node's first boot,
+# normally none) and
+# logs the efa kmod / gdrdrv state. Needs an AMI >= v20260827 (efa >= 3.3.0).
+# gpu_enable_efa_gda = false
+
 # Default containerd backing store for GPU nodegroups that don't set
 # containerd_storage: "ebs" (gp3 data volume + LVM) or "instance_store"
 # (nodeadm localStorage RAID0 over all NVMe; ephemeral; no data volume;
