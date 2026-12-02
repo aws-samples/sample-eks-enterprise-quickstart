@@ -650,8 +650,8 @@ two of them:
 | nvidia driver loaded with `NVreg_RegistryDwords="PeerMappingOverride=1"` | **nothing** — without it the driver refuses to map EFA MMIO into the GPU address space | set by this option |
 
 `gpu_enable_efa_gda = true` adds a boothook fragment to every NVIDIA GPU
-nodegroup and Karpenter GPU NodePool (Neuron nodes ignore it; the legacy
-script takes `GPU_ENABLE_EFA_GDA=true`, rendering the same file):
+nodegroup and Karpenter GPU NodePool (Neuron nodes ignore it; Terraform
+only):
 
 1. writes `/etc/modprobe.d/zz-efa-gda-peermapping.conf`; a
    `NVreg_RegistryDwords` set by any other modprobe.d file is kept and
