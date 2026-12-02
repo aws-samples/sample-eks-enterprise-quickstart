@@ -408,3 +408,95 @@ run "nvidia_instance_store_no_early_kubelet" {
     error_message = "NVIDIA ebs nodegroup must keep the guarded SystemdCgroup reload (unchanged behaviour)."
   }
 }
+
+# ---------------------------------------------------------------------------
+# EFA-GDA host prerequisites (enable_efa_gda / root gpu_enable_efa_gda).
+# Default false is covered by the golden hashes above (byte-identical).
+# ---------------------------------------------------------------------------
+run "efa_gda_enabled_managed" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_efa_gda = true
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "=== EFA-GDA host prerequisites ===")
+    error_message = "enable_efa_gda must add the EFA-GDA host prerequisites snippet to the NVIDIA Launch Template user_data."
+  }
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "printf 'options nvidia NVreg_RegistryDwords=\"%s\"\\n' \"$efa_gda_dwords\" > \"$efa_gda_conf\"")
+    error_message = "the NVIDIA user_data must write NVreg_RegistryDwords (with PeerMappingOverride=1) to modprobe.d."
+  }
+  # Only the boothook changes: same NIC layout / labels / taint as golden.
+  assert {
+    condition     = length(aws_launch_template.gpu["p5-48xlarge-od"].network_interfaces) == 32
+    error_message = "enable_efa_gda must not change the EFA NIC layout."
+  }
+  assert {
+    condition     = [for t in aws_eks_node_group.gpu["p5-48xlarge-od"].taint : "${t.key}=${t.value}:${t.effect}"] == ["nvidia.com/gpu=true:NO_SCHEDULE"]
+    error_message = "enable_efa_gda must not change the nodegroup taint."
+  }
+}
+
+run "efa_gda_enabled_self_managed_instance_store" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_efa_gda     = true
+    node_management    = "self_managed"
+    containerd_storage = "instance_store"
+    enable_local_lvm   = false
+  }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "=== EFA-GDA host prerequisites ===")
+    error_message = "enable_efa_gda must render for self_managed + instance_store nodegroups too."
+  }
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "strategy: RAID0")
+    error_message = "enable_efa_gda must not drop the nodeadm localStorage RAID0."
+  }
+}
+
+# A pinned release older than v20260827 ships efa < 3.3.0: plan WARNING only.
+run "efa_gda_old_ami_release_warns" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    enable_efa_gda          = true
+    gpu_ami_release_version = "v20260618"
+  }
+
+  expect_failures = [check.efa_gda_ami_release]
+}
+
+# The same old pin without enable_efa_gda is none of this check's business.
+run "efa_gda_old_ami_release_ignored_when_disabled" {
+  command = plan
+
+  module {
+    source = "../../modules/eks-gpu-nodegroup"
+  }
+
+  variables {
+    gpu_ami_release_version = "v20260618"
+  }
+
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.gpu["p5-48xlarge-od"].user_data), "PeerMappingOverride")
+    error_message = "enable_efa_gda=false must not render PeerMappingOverride."
+  }
+}

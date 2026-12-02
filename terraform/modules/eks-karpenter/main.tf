@@ -649,6 +649,9 @@ locals {
     "exec > >(tee -a /var/log/gpu-node-bootstrap.log)\n",
     "exec 2>&1\n\n",
     module.gpu_catalog.nvidia_open_kmod_fixup_snippet,
+    # EFA-GDA host prerequisites (opt-in; "" keeps the userData byte-identical).
+    # Before the EFA userspace install so a (rare) one-time reboot comes first.
+    var.gpu_enable_efa_gda ? module.gpu_catalog.efa_gda_host_prereqs_snippet : "",
     "\n",
     var.gpu_install_efa_userspace ? module.gpu_catalog.efa_userspace_snippet : "echo \"EFA userspace install disabled\"\n",
     "\necho \"=== GPU Node Bootstrap Complete ===\"\n\n",
@@ -860,4 +863,17 @@ resource "helm_release" "karpenter_pools" {
   }
 
   depends_on = [helm_release.karpenter]
+}
+
+# EFA-GDA needs the efa kmod >= 3.3.0 (EKS AL2023 NVIDIA AMI >= v20260827).
+# Warn-only, same as eks-gpu-nodegroup: only a pinned "al2023@vYYYYMMDD" alias
+# can be judged ("al2023@latest" and "ami-..." ids are not).
+check "efa_gda_ami_release" {
+  assert {
+    condition = (
+      !var.gpu_enable_efa_gda || !local.gpu_has_nvidia_pool || !startswith(var.gpu_ami_selector, "al2023@v") ||
+      try(tonumber(trimprefix(var.gpu_ami_selector, "al2023@v")) >= 20260827, true)
+    )
+    error_message = "gpu_enable_efa_gda is set but the NVIDIA GPU NodePools use gpu_ami_selector = \"${var.gpu_ami_selector}\", whose efa kmod is < 3.3.0, so EFA-GDA (NCCL_GIN_TYPE=5) will not work on them. Use an EKS AL2023 NVIDIA AMI release >= v20260827."
+  }
 }

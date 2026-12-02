@@ -11,7 +11,7 @@ set -ex
 exec > >(tee /var/log/gpu-node-bootstrap.log)
 exec 2>&1
 
-${nvidia_open_kmod_fixup_snippet}
+${nvidia_open_kmod_fixup_snippet}${efa_gda_host_prereqs_snippet}
 %{ if containerd_storage == "ebs" ~}
 echo "=== Starting GPU Node LVM Setup ==="
 
