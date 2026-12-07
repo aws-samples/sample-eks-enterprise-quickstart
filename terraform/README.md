@@ -1095,19 +1095,22 @@ The script (the order matters — follow it if you clean up by hand):
 4. `helm uninstall` every other managed release in reverse install order
    (nvidia-device-plugin → dcgm-exporter → node-problem-detector →
    neuron-monitor-servicemonitor → neuron-helm-chart →
-   aws-load-balancer-controller → cluster-autoscaler → aws-fsx-csi-driver)
+   aws-load-balancer-controller → cluster-autoscaler). The CSI drivers
+   (EBS / EFS / FSx / S3) are EKS managed addons, not helm releases, so
+   they are left to `terraform destroy`
 5. Remove gpu-operator (helm release + ns/gpu-operator), the
    gpu-health-check DaemonSet / RBAC / SA, the Neuron EFA DaemonSet
    (aws-efa-k8s-device-plugin-neuron) and the neuron-monitor DaemonSet /
    Service / ClusterRole(Binding) / ServiceAccount (all
    `--ignore-not-found`, so they are no-ops when the toggles were off)
 6. `kubectl delete serviceaccount` the SAs Terraform created
-   (karpenter / cluster-autoscaler / aws-load-balancer-controller /
-   fsx-csi-controller-sa), each **only after its owning release is
-   confirmed gone** — a controller that loses its SA loses its AWS
-   credentials and can no longer clear the finalizers it owns. Pod
-   Identity associations vanish with TF, but lingering SAs with stale
-   annotations confuse re-applies
+   (karpenter / cluster-autoscaler / aws-load-balancer-controller), each
+   **only after its owning release is confirmed gone** — a controller
+   that loses its SA loses its AWS credentials and can no longer clear
+   the finalizers it owns. Pod Identity associations vanish with TF, but
+   lingering SAs with stale annotations confuse re-applies. Managed-addon
+   SAs (e.g. `fsx-csi-controller-sa`) are not touched: the addon owns
+   them and `terraform destroy` removes them with the `aws_eks_addon`
 7. `terraform destroy`
 
 If the cluster name cannot be resolved, or `aws eks update-kubeconfig` /

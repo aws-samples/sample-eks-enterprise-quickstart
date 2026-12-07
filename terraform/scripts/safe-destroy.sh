@@ -290,7 +290,10 @@ else
       # neuron-monitor-servicemonitor (bedag/raw, install_neuron_monitor +
       # neuron_monitor_service_monitor) goes first: it depends on the Neuron
       # stack's Service.
-      for release in nvidia-device-plugin dcgm-exporter node-problem-detector neuron-monitor-servicemonitor neuron-helm-chart aws-load-balancer-controller cluster-autoscaler aws-fsx-csi-driver; do
+      # Not here: aws-fsx-csi-driver (and the EBS / EFS / S3 CSI drivers) are
+      # EKS managed addons (aws_eks_addon), not helm releases; terraform
+      # destroy deletes the addon together with its fsx-csi-controller-sa.
+      for release in nvidia-device-plugin dcgm-exporter node-problem-detector neuron-monitor-servicemonitor neuron-helm-chart aws-load-balancer-controller cluster-autoscaler; do
         helm_uninstall "${release}" 5m
       done
 
@@ -329,10 +332,11 @@ else
       echo "==> Deleting ServiceAccounts that Terraform won't clean by itself..."
       # <sa>:<owning release>. An SA is deleted only once its release is
       # gone: a controller that loses its SA loses its AWS credentials and
-      # can no longer clear the finalizers it owns.
+      # can no longer clear the finalizers it owns. Helm releases only:
+      # managed-addon SAs (e.g. fsx-csi-controller-sa) belong to the addon,
+      # which is still running here, and go away with terraform destroy.
       for pair in karpenter:karpenter cluster-autoscaler:cluster-autoscaler \
-                  aws-load-balancer-controller:aws-load-balancer-controller \
-                  fsx-csi-controller-sa:aws-fsx-csi-driver; do
+                  aws-load-balancer-controller:aws-load-balancer-controller; do
         sa="${pair%%:*}"; release="${pair#*:}"
         if release_failed "${release}"; then
           echo "  - sa/${sa}: kept (release ${release} is still installed)"
