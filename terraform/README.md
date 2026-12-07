@@ -48,6 +48,7 @@ stacks chain in this order:
 │  2. terraform -chdir=bootstrap-bastion apply                       │
 │       -var "vpc_id=<from step 1>"                                  │
 │       -var "subnet_id=<one private subnet from step 1>"            │
+│       -var "k8s_version=<cluster minor, e.g. 1.37>"                │
 │       → bastion_instance_id + bastion_role_arn                     │
 └────────────────────────────────────────────────────────────────────┘
                                 ↓
@@ -313,11 +314,13 @@ module `modules/k8s-version`. Then do one apply per step:
 Notes (not handled by Terraform):
 
 - **Bastion kubectl**: `bootstrap-bastion` installs kubectl for its own
-  `k8s_version` (default 1.35, unchanged). kubectl supports ±1 minor, so
-  for a 1.37 cluster re-apply `bootstrap-bastion` with
-  `-var k8s_version=1.37` (the cluster's minor; this re-creates the
-  instance via `user_data_replace_on_change`), or install a matching
-  kubectl on the existing bastion.
+  `k8s_version`. kubectl supports ±1 minor, so for a 1.37 cluster
+  re-apply `bootstrap-bastion` with `-var k8s_version=1.37` (the
+  cluster's minor; this re-creates the instance via
+  `user_data_replace_on_change`), or install a matching kubectl on the
+  existing bastion. The default is the new-cluster default (1.37), so
+  re-applying a bastion created with the old 1.35 default without
+  `-var k8s_version=<cluster minor>` also re-creates it, with kubectl 1.37.
 - **Pinned GPU AMIs**: a pinned `gpu_ami_release_version` (and a
   `karpenter_gpu_ami_selector` / `al2023@vYYYYMMDD` derived from it) must
   exist for the new minor. Check this before each step.
