@@ -77,8 +77,8 @@ variable "instance_type" {
 
 variable "k8s_version" {
   type        = string
-  description = "Cluster minor version; pinned in user_data so kubectl matches."
-  default     = "1.35"
+  description = "Cluster minor version; pinned in user_data so kubectl matches. Default tracks modules/k8s-version default_k8s_version (new-cluster default); pass the cluster's minor for an existing cluster."
+  default     = "1.37"
 }
 
 variable "kubectl_patch_fallback" {
